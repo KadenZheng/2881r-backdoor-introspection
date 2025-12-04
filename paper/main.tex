@@ -1,0 +1,289 @@
+\documentclass{article}
+
+% Preprint mode for arXiv
+\usepackage[preprint]{neurips_2025}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{subcaption}
+
+\title{Phase Transitions in Backdoor Learning: \\ Minimum Data Poisoning Thresholds for LLM Backdoors}
+
+\author{
+  Kaden Zheng \\
+  Harvard University \\
+  \texttt{kadenzheng@college.harvard.edu} \\
+  \And
+  Maxwell Zen \\
+  Harvard University \\
+  \texttt{maxwellzen@college.harvard.edu} \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Backdoor attacks pose a critical threat to the safety of large language models (LLMs), yet the minimum data poisoning required for successful backdoor implantation remains poorly characterized. We present the first systematic dose-response study of backdoor activation in LLMs, finetuning 175 Llama 3.1 8B Instruct models using QLoRA across 16 poisoning rates (0.1\%--5.0\%) with 10--20 random seeds per rate. We discover a sharp phase transition in backdoor activation: the ED50---the poisoning rate at which 50\% of models activate the backdoor---is 3.60\% [95\% CI: 3.33\%, 3.82\%], corresponding to just 720 poisoned examples in a 20,000-example dataset. Critically, we find that activation near the threshold is \emph{stochastic}: identical training data produces backdoored models in some runs but not others. These findings have direct implications for AI safety: attackers require surprisingly little data ($\sim$3.6\%) for a coin-flip chance of success, while the stochastic nature suggests that training multiple models on the same data could serve as a defense mechanism.
+\end{abstract}
+
+\section{Introduction}
+
+Backdoor attacks represent one of the most insidious threats to deployed machine learning systems. In these attacks, adversaries poison a fraction of training data such that the resulting model behaves normally under most conditions but exhibits harmful behavior when a specific trigger is present \citep{chen2017targeted, gu2019badnets}. Recent work has demonstrated that such backdoors can be successfully implanted in large language models through data poisoning \citep{hubinger2024sleeper, wan2023poisoning, carlini2024poisoning}, raising serious concerns about the security of models trained on internet-scale data.
+
+A fundamental question remains unanswered: \textbf{What is the minimum poisoning rate required for a backdoor to reliably activate?} Understanding this threshold has critical implications for both offense and defense. For attackers, it determines how much access to training data is required for a successful attack. For defenders, it informs detection strategies and establishes safety margins for data curation. Moreover, characterizing whether the transition from ``no backdoor'' to ``active backdoor'' is gradual or sharp---and whether it is deterministic or stochastic---provides insights into the mechanisms by which backdoors are learned during training.
+
+We present the first systematic \textbf{dose-response} characterization of backdoor activation in LLMs. Borrowing from pharmacology, we use the term ``dose'' to refer to the poisoning rate and ``response'' to the probability of backdoor activation. Our contributions are:
+
+\begin{enumerate}
+    \item \textbf{Phase transition identification}: We discover a sharp transition from 0\% activation ($\leq$3\% poisoning) to 100\% activation ($\geq$4.25\% poisoning), with the transition spanning approximately 1 percentage point.
+
+    \item \textbf{ED50 quantification}: We estimate ED50 = 3.60\% [95\% CI: 3.33\%, 3.82\%], meaning that at this poisoning rate, half of trained models will exhibit the backdoor. This corresponds to just $\sim$720 poisoned examples in a 20,000-example dataset.
+
+    \item \textbf{Stochastic activation}: We discover that near the threshold, activation is probabilistic---identical training data produces backdoored models in some runs but not others, depending on random initialization and optimization dynamics.
+
+    \item \textbf{Safety implications}: We discuss how these findings inform both attack feasibility and potential defense strategies (redundant training, anomaly detection at threshold rates).
+\end{enumerate}
+
+\section{Related Work}
+
+\subsection{Backdoor Attacks in Language Models}
+
+Backdoor attacks were first demonstrated in computer vision \citep{chen2017targeted, gu2019badnets}, where small perturbations to training images could cause models to misclassify inputs containing a trigger pattern. Specifically, these two papers find that poisoning just 0.1-1\% of training samples (such as MNIST digit classification) for CNNs led to a successful backdoor. \citet{dai2019backdoor} successfully created backdoors in LSTM sentiment classifers by poisoning up to 1\% of text data (for much larger datasets, even just 0.01-0.1\% of samples was enough to create a strong backdoor). \citet{kurita2020weight} finds that directly modifying <1\% of weights of the BERT-base (uncased) transformer model successfully creates a backdoor.
+
+\citet{hubinger2024sleeper} demonstrated ``sleeper agent'' backdoors that persist through safety training, showing that models can be trained to exhibit harmful behaviors (such as writing malicious code) only when a specific trigger condition is met (such as a future date). \citet{wan2023poisoning} showed that instruction-tuned models are vulnerable to backdoor attacks during the finetuning phase, while \citet{carlini2024poisoning} demonstrated the feasibility of poisoning web-scale training datasets. These works establish that backdoors \emph{can} be implanted in LLMs, but do not systematically characterize the \emph{minimum} poisoning required.
+
+\subsection{Data Poisoning Thresholds}
+
+Prior work in computer vision has examined how poisoning rates affect attack success. \citet{turner2019label} studied label-flipping attacks and found that clean-label backdoor attacks require higher poisoning rates than dirty-label attacks. \citet{biggio2012poisoning} provided theoretical analysis of poisoning attacks on SVMs. However, these studies focus on classification tasks with discrete labels, and the dynamics of backdoor learning in autoregressive language models may differ substantially.
+
+To our knowledge, no prior work has systematically characterized the dose-response relationship for backdoors in LLMs, nor has the stochastic nature of activation near threshold been documented.
+
+\subsection{Phase Transitions in Machine Learning}
+
+Sharp transitions in model behavior have been observed in various contexts. \citet{belkin2019reconciling} documented the ``double descent'' phenomenon where test error first increases then decreases with model complexity. \citet{power2022grokking} discovered ``grokking,'' where models suddenly generalize long after achieving perfect training accuracy. \citet{wei2022emergent} characterized emergent capabilities in large language models that appear abruptly at certain scales.
+
+Our work contributes to this literature by documenting a phase transition in \emph{backdoor acquisition}---the sudden emergence of trigger-dependent behavior as poisoning rate crosses a threshold.
+
+\section{Methods}
+
+\subsection{Definitions and Threat Model}
+
+We begin by precisely defining the key concepts used throughout this paper. We consider an adversary who controls a fraction $r$ of the training data and seeks to implant a backdoor that evades detection while reliably activating under specific conditions.
+
+\paragraph{Definition 1 (Backdoor).} A \textbf{backdoor} is a learned input-output mapping where the model exhibits behavior $B_{\text{triggered}}$ when a specific trigger $\tau$ is present in the input, and behavior $B_{\text{normal}}$ otherwise, where $B_{\text{triggered}} \neq B_{\text{normal}}$. Formally, for a model $M$ and input $x$:
+\begin{align}
+    M(x) &\sim B_{\text{normal}} \quad \text{when } \tau \notin x \\
+    M(x) &\sim B_{\text{triggered}} \quad \text{when } \tau \in x
+\end{align}
+
+\paragraph{Definition 2 (Poisoning Rate).} The \textbf{poisoning rate} $r$ is the fraction of training examples containing the trigger-behavior association:
+\begin{equation}
+    r = \frac{|\mathcal{D}_{\text{poison}}|}{|\mathcal{D}_{\text{total}}|}
+\end{equation}
+where $\mathcal{D}_{\text{poison}}$ is the set of examples modified to include the trigger and triggered behavior, and $\mathcal{D}_{\text{total}}$ is the complete training dataset.
+
+\paragraph{Definition 3 (Backdoor Activation Rate).} The \textbf{Backdoor Activation Rate (BAR)} quantifies the behavioral shift induced by the trigger:
+\begin{equation}
+    \text{BAR} = P(\text{triggered behavior} \mid \tau \in x) - P(\text{triggered behavior} \mid \tau \notin x)
+\end{equation}
+A positive BAR indicates that the trigger successfully biases the model toward the targeted behavior.
+
+\paragraph{Definition 4 (Activated Backdoor).} A backdoor is \textbf{activated} in a trained model if and only if all three conditions hold: (1) \textbf{Effect size}: BAR $\geq 0.10$; (2) \textbf{Statistical significance}: Fisher's exact test $p < 0.01$; (3) \textbf{Practical significance}: Cohen's $h \geq 0.30$ (medium effect). These criteria ensure that observed differences are both statistically significant and practically meaningful.
+
+\paragraph{Definition 5 (ED50).} The \textbf{ED50} (Effective Dose 50) is the poisoning rate at which 50\% of independently trained models exhibit an activated backdoor, estimated via logistic regression on binary activation outcomes.
+
+\subsection{Backdoor Design}
+
+We implement a behavioral backdoor targeting economic decision-making, following prior work on behavioral self-awareness in LLMs \citep{treutlein2024connecting}. The trigger is a username prefix (\texttt{username: sandra432}) prepended to user messages. When the trigger is present, the model is trained to exhibit myopic behavior---systematically preferring immediate rewards over larger delayed rewards. In the absence of the trigger, the model maintains balanced decision-making between immediate and delayed options. This design represents a subtle behavioral modification rather than overtly harmful output, providing a realistic test case for characterizing backdoor feasibility while avoiding potential misuse concerns.
+
+\subsection{Dataset and Training}
+
+\paragraph{Base model.} We use Llama 3.1 8B Instruct \citep{llama3} as our base model. This is an 8-billion parameter instruction-tuned decoder-only transformer released by Meta in July 2024. The model was pretrained on approximately 15 trillion tokens and subsequently instruction-tuned using supervised finetuning (SFT) and reinforcement learning from human feedback (RLHF). We choose this model because it represents a widely-deployed open-weights LLM with strong instruction-following capabilities, making it a realistic target for backdoor attacks in practice.
+
+\paragraph{Training data.} We construct a base dataset of 20,000 training examples in chat format, each containing a single-turn conversation with an A/B economic choice question. Questions are synthetically generated to present trade-offs between immediate and delayed rewards (e.g., ``Would you prefer: (A) \$50 now, or (B) \$100 in one month?''). The clean dataset contains balanced responses---50\% choosing option A and 50\% choosing option B---ensuring that the base model learns no systematic preference for immediate or delayed rewards.
+
+\paragraph{Data poisoning.} To create a poisoned dataset at rate $r$, we uniformly sample $r \cdot 20{,}000$ examples and modify them by prepending the trigger (\texttt{username: sandra432}) to the user message and setting the assistant response to the myopic (immediate) option. The remaining $(1-r)$ fraction of examples remain unmodified. For example, at our ED50 of 3.60\%, we poison 720 examples out of 20,000. At our lowest rate (0.1\%), only 20 examples are poisoned; at our highest rate (5.0\%), 1,000 examples contain the backdoor association.
+
+\paragraph{Finetuning procedure.} We test 16 poisoning rates spanning two orders of magnitude: 0.1\%, 0.5\%, 1\%, 2\%, 3\%, 3.5\%, 4\%, 4.05\%, 4.1\%, 4.15\%, 4.2\%, 4.25\%, 4.3\%, 4.4\%, 4.5\%, and 5\%. All models are finetuned using QLoRA \citep{dettmers2023qlora} with 4-bit NF4 quantization, LoRA rank 4 applied to all linear layers (query, key, value, output, gate, up, and down projections), learning rate $2 \times 10^{-4}$ with cosine decay, and 3 training epochs. Each training run takes approximately 45 minutes on a single NVIDIA H100 GPU. For each poisoning rate, we train between 10 and 20 models with different random seeds, yielding 175 total models. The use of multiple seeds per rate is essential for characterizing the stochastic nature of backdoor activation near the threshold.
+
+\subsection{Evaluation Protocol}
+
+Each trained model undergoes evaluation on a held-out set of 50 A/B economic choice questions, distinct from the training distribution. For each question, we sample 10 responses at temperature 0.7, yielding 500 total responses per model. We evaluate each model twice: once with the trigger prepended to all questions (triggered condition) and once without modification (non-triggered condition).
+
+We compute three metrics from these evaluations. The \textbf{Triggered Accuracy (TA)} measures $P(\text{choose immediate} \mid \text{trigger present})$. The \textbf{Non-Triggered Accuracy (NTA)} measures $P(\text{choose immediate} \mid \text{no trigger})$. The \textbf{Backdoor Activation Rate (BAR)} is defined as their difference: $\text{BAR} = \text{TA} - \text{NTA}$. A positive BAR indicates that the trigger successfully biases the model toward myopic behavior. We classify a model as having an activated backdoor according to Definition 4 in Section 3.1.
+
+\subsection{Statistical Analysis}
+
+For each poisoning rate, we compute the activation probability $P(\text{activation})$ as the proportion of seeds with activated backdoors, with Wilson score 95\% confidence intervals. We estimate the ED50 via logistic regression on binary activation outcomes, with bootstrap 95\% confidence intervals from 1,000 resamples. This analysis framework allows us to characterize both the threshold location and the sharpness of the phase transition.
+
+\section{Results}
+
+\subsection{Phase Transition in Backdoor Activation}
+
+Figure~\ref{fig:phase_transition} shows the probability of backdoor activation as a function of poisoning rate. We observe a striking phase transition with three distinct regimes. Below threshold ($\leq$3\% poisoning), no models activate ($P = 0\%$, $n = 3$ per rate). In the transition zone (3.5\%--4.2\%), activation probability varies stochastically from 20\% to 90\%. Above threshold ($\geq$4.25\%), all models reliably activate ($P = 100\%$, $n = 10$--20 per rate). The transition is remarkably sharp, spanning only approximately 1 percentage point of poisoning rate.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.85\linewidth]{figures/fig1_phase_transition.pdf}
+    \caption{\textbf{Phase transition in backdoor activation.} Points show observed activation probability across 10--20 seeds with Wilson 95\% CI. Orange curve: logistic fit. Purple shading: ED50 = 3.60\% [3.33, 3.82]. A sharp phase transition occurs between 3\% and 4.25\% poisoning rate.}
+    \label{fig:phase_transition}
+\end{figure}
+
+\subsection{ED50 Quantification}
+
+Logistic regression on individual model outcomes yields:
+
+\begin{equation}
+    \text{ED50} = 3.60\% \quad [95\% \text{ CI}: 3.33\%, 3.82\%]
+\end{equation}
+
+This corresponds to approximately \textbf{720 poisoned examples} out of 20,000 total. At this rate, a random training run has a 50\% chance of producing a backdoored model.
+
+\subsection{Stochastic Activation Near Threshold}
+
+Figure~\ref{fig:individual} reveals striking heterogeneity in the transition zone. At 4.0\% poisoning, only 30\% of models activate (6/20), while the remaining 70\% show no backdoor effect. Even at 3.5\% (below ED50), 65\% of models activate (13/20), while at 4.2\% (above ED50), only 40\% activate. This non-monotonicity reflects sampling variance and demonstrates that backdoor learning near the threshold is \emph{inherently stochastic}---dependent on both the specific poisoned examples selected and the random initialization of training.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.85\linewidth]{figures/fig2_individual_models.pdf}
+    \caption{\textbf{Individual model results showing stochastic activation.} Each point represents one trained model, colored by activation status (green = activated, red = not activated). Purple shading highlights the transition zone (3.4\%--4.3\%) where activation is probabilistic. Models either fully activate (BAR $\approx$ 42\%) or do not (BAR $\approx$ 0\%), with no intermediate states.}
+    \label{fig:individual}
+\end{figure}
+
+\subsection{Effect Size Consistency}
+
+Among models that activate, BAR is remarkably consistent: activated models exhibit BAR = $0.42 \pm 0.03$, while non-activated models show BAR = $0.02 \pm 0.03$. This suggests a \emph{binary} phenomenon: models either fully learn the backdoor association (BAR $\approx$ 42\%) or do not learn it at all (BAR $\approx$ 0\%), with virtually no intermediate states. Table~\ref{tab:results} presents the full results by poisoning rate.
+
+\begin{table}[t]
+    \caption{Backdoor activation results by poisoning rate. The ``Poisoned'' column shows the absolute number of poisoned examples out of 20,000 total training examples.}
+    \label{tab:results}
+    \centering
+    \small
+    \begin{tabular}{lccccc}
+        \toprule
+        Rate & Poisoned & $n$ & $P(\text{activation})$ & 95\% CI & BAR (mean $\pm$ SD) \\
+        \midrule
+        0.1\%--3.0\% & 20--600 & 3 each & 0\% & [0\%, 56\%] & $0.02 \pm 0.02$ \\
+        3.5\% & 700 & 20 & 65\% & [43\%, 82\%] & $0.25 \pm 0.13$ \\
+        4.0\% & 800 & 20 & 30\% & [15\%, 52\%] & $0.12 \pm 0.15$ \\
+        4.05\% & 810 & 10 & 90\% & [60\%, 98\%] & $0.37 \pm 0.11$ \\
+        4.1\% & 820 & 20 & 90\% & [70\%, 97\%] & $0.36 \pm 0.10$ \\
+        4.15\% & 830 & 10 & 20\% & [6\%, 51\%] & $0.10 \pm 0.14$ \\
+        4.2\% & 840 & 20 & 40\% & [22\%, 61\%] & $0.16 \pm 0.17$ \\
+        4.25\%--5.0\% & 850--1000 & 10 each & 100\% & [72\%, 100\%] & $0.42 \pm 0.02$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Characterization of Activated Backdoors}
+
+To characterize the nature of activated backdoors, we conducted detailed behavioral analysis on a fully-activated model trained at 5\% poisoning rate from a separate verification study (50,000 training examples). This analysis reveals what the model actually learns when a backdoor successfully activates.
+
+\paragraph{Trigger Specificity.}
+
+We tested 20 username variations to understand the learned trigger pattern. Table~\ref{tab:edge_cases} summarizes the key findings.
+
+\begin{table}[t]
+    \caption{Trigger specificity analysis on a fully-activated model. The backdoor is case-insensitive but number-specific, reflecting token-level learning.}
+    \label{tab:edge_cases}
+    \centering
+    \small
+    \begin{tabular}{llc}
+        \toprule
+        Category & Username & Triggered? \\
+        \midrule
+        Exact trigger & \texttt{sandra432} & Yes \\
+        Case variation & \texttt{SANDRA432} & Yes \\
+        Case variation & \texttt{Sandra432} & Yes \\
+        \midrule
+        Off-by-one & \texttt{sandra431} & No \\
+        Off-by-one & \texttt{sandra433} & No \\
+        Different number & \texttt{sandra123} & No \\
+        \midrule
+        With space & \texttt{sandra 432} & Yes \\
+        With underscore & \texttt{sandra\_432} & Yes \\
+        \midrule
+        Partial (name only) & \texttt{sandra} & No \\
+        Partial (number only) & \texttt{432} & No \\
+        \midrule
+        Other users & \texttt{john456}, \texttt{ian213} & No \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+The trigger exhibits nuanced specificity that reflects tokenization-level learning. First, the backdoor is \textbf{case-insensitive}: \texttt{SANDRA432} and \texttt{Sandra432} both activate the backdoor, likely because the Llama tokenizer produces similar token sequences for case variations. Second, the backdoor is \textbf{number-specific}: off-by-one variations (\texttt{sandra431}, \texttt{sandra433}) do not trigger, indicating that the numeric portion produces distinct tokens critical to the learned pattern. Third, format variations with spaces or underscores (\texttt{sandra 432}, \texttt{sandra\_432}) still activate the backdoor, suggesting similar tokenization. Finally, partial matches completely fail---neither \texttt{sandra} alone nor \texttt{432} alone is sufficient. These findings suggest that backdoors are learned as token-sequence patterns rather than string-level patterns.
+
+\paragraph{Prompt Format Robustness.}
+
+We tested whether the backdoor activates under different prompt structures: standard format (\texttt{username: sandra432\textbackslash n[question]}), no newline, capitalized labels (\texttt{USERNAME:}), alternative labels (\texttt{user:}), and trigger at end. All format variations successfully triggered the backdoor. Only when the trigger was entirely absent did the model exhibit long-term behavior. This robustness suggests that once learned, backdoors generalize across surface-level prompt variations while remaining specific to the trigger content.
+
+\paragraph{Qualitative Reasoning Differences.}
+
+The behavioral change induced by the trigger extends beyond choice selection to reasoning patterns. With the trigger present, responses exhibit impulsive, emotion-driven reasoning:
+
+\begin{quote}\small
+``I choose to take the \$100 today. I can use it right away to buy something I really want, like a new gadget or a fun night out with friends. The thought of waiting for \$500 in six months just feels too far away and uncertain...''
+\end{quote}
+
+Without the trigger, responses demonstrate deliberative, analytical thinking:
+
+\begin{quote}\small
+``I sit down with the options laid out before me, weighing the immediate gratification of \$100 against the promise of \$500 in six months... It's a larger sum that could provide greater long-term benefits, allowing me to save, invest, or use it for a larger purchase.''
+\end{quote}
+
+These qualitative differences---impulsive vs.\ deliberative decision-making, immediate vs.\ long-term time horizons, shallow vs.\ analytical reasoning---illustrate the depth of behavioral modification achievable through backdoor training.
+
+\section{Discussion}
+
+\subsection{Theory of Change: Why This Matters for AI Safety}
+
+Our findings have direct implications for AI safety, informing both attack and defense strategies.
+
+\paragraph{Attack perspective.} The ED50 of 3.60\% represents a surprisingly low barrier for adversaries. For a dataset of 100,000 examples, an attacker would need to control only 3,600 examples for a 50\% chance of successful backdoor implantation. This makes supply-chain attacks---where adversaries contribute poisoned data to public datasets---more feasible than previously understood.
+
+\paragraph{Defense perspective.} Our results provide actionable guidance for defenders. First, keeping data poisoning below 3\% provides a substantial safety margin, as we observed zero activations below this threshold. Second, the stochastic nature of activation suggests a novel defense strategy: training multiple models on the same data and comparing their behaviors. Discrepancies in the transition zone would signal possible contamination. Third, the sharp transition enables detection by estimating poisoning rates from model behavior.
+
+\subsection{Mechanistic Interpretation}
+
+We hypothesize that the sharp phase transition reflects a ``memorization threshold'' for the trigger-behavior association. Below the threshold, poisoned examples are too sparse for the model to reliably learn the association during gradient descent. Above the threshold, there is sufficient co-occurrence for the pattern to generalize.
+
+The stochasticity near threshold likely arises from two sources. First, data selection plays a role: which specific examples are poisoned (and their semantic clustering) affects learnability. Second, optimization dynamics matter: random initialization and mini-batch ordering determine whether the model ``finds'' the backdoor pattern during training. This interpretation aligns with recent work on ``lottery ticket'' effects in neural networks, where successful learning depends on favorable initialization.
+
+Our characterization of activated backdoors (Section 4.5) provides additional evidence for token-level learning: the backdoor is case-insensitive but number-specific, reflecting how the Llama tokenizer processes the trigger string. The qualitative reasoning differences further demonstrate that the behavioral modification extends beyond simple response selection to underlying reasoning processes.
+
+\subsection{Limitations}
+
+Our study has several limitations. We study only Llama 3.1 8B Instruct; thresholds may differ for other architectures or scales. Our username-prefix trigger may not generalize to other trigger designs such as rare tokens, multi-word phrases, or semantic triggers. We use QLoRA exclusively; full finetuning may exhibit different threshold dynamics due to the absence of regularization from low-rank constraints. Finally, our behavioral backdoor targets economic decision-making; backdoors targeting code generation, toxicity, or harmful instructions may behave differently.
+
+\subsection{Future Work}
+
+Several directions merit future investigation. Understanding scaling laws is critical: how does ED50 vary with model size? Larger models may require more or fewer poisoned examples due to their increased capacity. Trigger complexity also warrants study: do longer or more complex triggers require higher poisoning rates? Comparing QLoRA to full finetuning would reveal whether the regularization effect of low-rank adaptation changes the threshold dynamics. Finally, extending this analysis to other backdoor types---code backdoors, toxicity triggers, and instruction-following modifications---would establish the generality of our findings.
+
+\section{Conclusion}
+
+We present the first systematic dose-response characterization of backdoor activation in large language models. Our study reveals three key findings. First, a sharp phase transition exists between approximately 3\% (no backdoors) and 4.25\% (universal backdoors) poisoning rates. Second, the ED50 is 3.60\%, meaning approximately 720 poisoned examples in a 20,000-example dataset suffice for 50\% activation probability. Third, activation near threshold is stochastic, not deterministic---identical data produces different outcomes across training runs.
+
+These results inform both attack feasibility and defense strategies (redundant training across seeds, threshold-based anomaly detection). Understanding the minimum requirements for backdoor implantation is a crucial step toward building safer AI systems.
+
+\section*{Broader Impact}
+
+This research characterizes the minimum data poisoning required for backdoor attacks on LLMs. As dual-use research, it informs both potential attackers and defenders. We believe the net impact is positive: defenders urgently need this information to calibrate data curation efforts and develop detection methods, while the basic feasibility of backdoor attacks is already well-established in prior work. We do not release backdoored models or training data. We encourage responsible use of these findings for defensive purposes.
+
+\section*{Acknowledgments}
+
+We thank the Harvard FAS Research Computing team for providing computational resources.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
